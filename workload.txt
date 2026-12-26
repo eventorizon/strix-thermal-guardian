@@ -1,0 +1,27 @@
+Gennaio. Registro dei pagamenti di un condominio immaginario. La prima data indica la richiesta, la seconda il versamento. Una ricevuta senza riferimento resta da verificare. Trascrivi il registro in ordine, una riga per ciascun pagamento, indicando quale documento prova il versamento. Non aggiungere dati.
+01. Avviso del 2 gennaio. Bonifico del 9 gennaio, ricevuta A12.
+02. Avviso del 3 gennaio. Bonifico del 10 gennaio, ricevuta A14.
+03. Avviso del 4 gennaio. Bonifico del 15 gennaio, ricevuta A17.
+04. Avviso del 5 gennaio. Bonifico del 21 gennaio, ricevuta A19.
+05. Avviso del 7 gennaio. Bonifico del 23 gennaio, ricevuta A22.
+Registro verificato
+01.
+
+Febbraio. Giornale di cantiere simulato. Copia in ordine le operazioni indicando giorno, squadra, durata e riferimento al verbale. Calcola le ore totali per squadra e indica quali lavorazioni sono state rinviate.
+Verbale 11 del 2 febbraio. Squadra A, tracciamento del muro per tre ore.
+Verbale 12 del 4 febbraio. Squadra B, posa dei tubi per quattro ore.
+Verbale 13 del 7 febbraio. Squadra A, scavo della trincea per due ore. Rinterro rinviato per pioggia.
+Verbale 14 del 9 febbraio. Squadra B, collaudo per due ore e rinterro per tre ore.
+Verbale 15 del 12 febbraio. Squadra A, ripristino del cortile per sei ore.
+Riepilogo delle lavorazioni
+2 febbraio,
+
+Marzo. Archivio tecnico fittizio. Per ogni elaborato riporta codice, ultima revisione, data e documento che ne attesta la consegna. Distingui le copie inviate dalle bozze rimaste in ufficio. Riproduci la cronologia in una tabella con una riga per versione.
+Protocollo 31 del 2 marzo. Inviate tavole T1 e T2 in revisione zero.
+Nota interna del 4 marzo. Preparata revisione uno di T1.
+Protocollo 35 del 7 marzo. Inviata revisione uno di T2.
+Nota interna del 9 marzo. Corretta revisione uno di T1 e preparata revisione due di T2.
+Protocollo 40 del 14 marzo. Inviate revisione uno di T1 e revisione due di T2.
+| Codice | Revisione | Data | Fonte | Stato |
+| --- | --- | --- | --- | --- |
+| T1 |
