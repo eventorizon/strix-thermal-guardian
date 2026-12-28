@@ -131,7 +131,7 @@ def apply_action(worker, action):
         worker.send_signal(signal.SIGSTOP if action == "pause" else signal.SIGCONT)
 
 
-def supervise(rows, cmd, seconds, early=False):
+def supervise(rows, cmd, seconds, early=False, display=None):
     policy = Policy(early)
     worker = None
     start = time.monotonic()
@@ -152,6 +152,8 @@ def supervise(rows, cmd, seconds, early=False):
                 return worker.returncode
             if action in ("pause", "resume"):
                 apply_action(worker, action)
+                if display:
+                    display.event(action, row[0])
                 print(json.dumps(dict(action=action, sample=row)), file=sys.stderr)
         raise RuntimeError("reader ended")
     finally:
@@ -160,15 +162,16 @@ def supervise(rows, cmd, seconds, early=False):
             worker.wait(timeout=2)
 
 
-def live(cmd, seconds, early=False):
+def live(cmd, seconds, early=False, tail=None, tail_seconds=None, adaptive=False, display=None):
     if sys.platform != "linux" or os.geteuid() == 0:
         raise RuntimeError("use an ordinary Linux account")
-    from observe import discover
+    from observe import discover, split_report, record_tail, reader_args
     paths = discover()
-    reader = subprocess.Popen([HERE / "stx", "--guard", *paths],
+    cmdline, fds = reader_args(HERE / "stx", "--guard-capture" if tail else "--guard", display)
+    reader = subprocess.Popen([*cmdline, *paths], pass_fds=fds,
                               stdout=subprocess.PIPE, stderr=subprocess.PIPE)
     try:
-        return supervise(frames(reader), cmd, seconds, early)
+        return supervise(frames(reader), cmd, seconds, early, display)
     finally:
         if reader.poll() is None:
             reader.terminate()
@@ -178,7 +181,17 @@ def live(cmd, seconds, early=False):
             reader.kill()
             reader.wait()
             raise
-        print(report.decode(), file=sys.stderr)
+        if (tail or display) and report:
+            stats, seed = split_report(report)
+            if display:
+                display.report(stats)
+            if seed:
+                stats["tail"] = record_tail(HERE / "stx", paths, seed, tail, tail_seconds, adaptive, display)
+                if display:
+                    display.report(stats["tail"], tail=True)
+            print(json.dumps(stats), file=sys.stderr)
+        else:
+            print(report.decode(), file=sys.stderr)
         if reader.returncode:
             raise RuntimeError("reader failed")
 
@@ -192,11 +205,23 @@ def main():
     parser.add_argument("--early", action="store_true", help="use lower pause and resume thresholds")
     parser.add_argument("--seconds", type=int, choices=range(1, 61), default=10, metavar="1..60")
     parser.add_argument("command", nargs=argparse.REMAINDER)
+    parser.add_argument("--tail", type=Path, help="new diagnostic file after a thermal reader trip")
+    from observe import tail_options, validate_tail
+    parser.add_argument("--monitor", type=Path, metavar="DIR", help="local dashboard in a new directory")
+    tail_options(parser)
     args = parser.parse_args()
+    validate_tail(parser, args)
+    if args.tail and not args.guard:
+        parser.error("--tail requires --guard")
+    if args.monitor:
+        from monitor import Display, export
     if args.guard:
         if len(args.command) < 2 or args.command[0] != "--":
             parser.error("use --guard -- COMMAND [ARG ...]")
-        return live(args.command[1:], args.seconds, args.early)
+        from contextlib import nullcontext
+        with Display(args.monitor, "Supervisor") if args.monitor else nullcontext() as display:
+            return live(args.command[1:], args.seconds, args.early, args.tail, args.tail_seconds,
+                        args.adaptive_tail, display)
     if args.command:
         parser.error("commands require --guard")
     if args.demo:
@@ -211,6 +236,8 @@ def main():
         action = policy.step(*row)
         if action in ("pause", "resume"):
             events.append(dict(action=action, elapsed_ms=row[0]-rows[0][0]))
+    if args.monitor:
+        export(args.monitor, blob, "Synthetic demo" if args.demo else "Policy replay", events, stats)
     print(json.dumps(dict(synthetic=args.demo, events=events, reader=stats), indent=2))
 
 

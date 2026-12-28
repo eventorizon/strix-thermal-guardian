@@ -5,7 +5,7 @@ stx: stx.c
 .PHONY: test demo clean
 test: stx
 	$(PYTHON) -B check.py
-	$(PYTHON) -B -m unittest -v test_guardian test_audit
+	$(PYTHON) -B -m unittest -v test_guardian test_audit test_monitor
 demo: stx
 	$(PYTHON) -B guardian.py --demo
 clean:

@@ -95,5 +95,126 @@ class Tests(unittest.TestCase):
             supervise(rows, ["/bin/sleep", "3"], 4)
 
 
+class TailTests(unittest.TestCase):
+    def test_tail_replay(self):
+        import json, subprocess
+        from guardian import HERE
+        from check import frame
+        from observe import split_report
+        a = frame()
+        b = frame(125, 125, counts=(1,2,3,4,23,6,7))
+        c = frame(150, 150, temp=(66000,31000,29000), counts=(1,2,3,4,75,6,7))
+        def run(mode, raw, expected):
+            proc = subprocess.run([HERE / "stx", mode], input=raw, capture_output=True, timeout=3)
+            self.assertEqual(proc.returncode, int(expected != "ok"))
+            report = json.loads(proc.stderr)
+            self.assertEqual(report["status"], expected)
+            return report
+        run("--replay", a+b+c, "thermal_counter")
+        run("--replay", b+c, "thermal")
+        self.assertEqual(run("--replay-tail", b+c, "ok")["delta"]["THM_CORE"], 52)
+        run("--replay-tail", b+c+frame(175,175), "reset")
+        run("--replay-tail", b+frame(150,150,ver=4), "abi")
+        run("--replay-tail", b+frame(625,625), "gap")
+        run("--replay-tail", b+c[:-1], "short")
+        err = b'{"status":"thermal_counter"}'
+        self.assertEqual(split_report(b.hex().encode()+b'\n'+err)[1], b)
+        self.assertIsNone(split_report(err)[1])
+        with self.assertRaises(ValueError):
+            split_report(b'00\n'+err)
+
+    def test_tail_duration(self):
+        import subprocess, tempfile
+        from unittest.mock import patch
+        from pathlib import Path
+        from observe import record_tail
+        with tempfile.TemporaryDirectory() as tmp, patch("observe.subprocess.run") as run:
+            run.return_value = subprocess.CompletedProcess([], 0, stderr=b'{"status":"ok"}')
+            for n in (1, 2, 5, 10, 60):
+                args = () if n == 2 else (n,)
+                result = record_tail('stx', [], b'seed', Path(tmp)/str(n), *args)
+                self.assertEqual(result["requested_seconds"], n)
+                self.assertEqual(run.call_args.args[0], ['stx', '--tail', str(n)])
+                self.assertEqual(run.call_args.kwargs['timeout'], n+1)
+            for n in (0, -1, 61, True, 1.5):
+                with self.assertRaises(ValueError):
+                    record_tail('stx', [], b'seed', Path(tmp)/'bad', n)
+            self.assertFalse((Path(tmp)/'bad').exists())
+
+    def test_tail_cli_errors(self):
+        import subprocess, sys
+        from guardian import HERE
+        for program, mode in [('guardian.py', ['--guard']), ('observe.py', [])]:
+            for args in [['--tail-seconds','5'], ['--tail','x','--tail-seconds','0'],
+                         ['--tail','x','--tail-seconds','61']]:
+                result = subprocess.run([sys.executable, '-B', HERE/program, *mode, *args],
+                                        capture_output=True, timeout=5)
+                self.assertEqual(result.returncode, 2)
+                self.assertIn(b'--tail-seconds', result.stderr)
+        if sys.platform == 'linux':
+            for n in ('-1','0','61','5s','1.2',''):
+                result = subprocess.run([HERE/'stx','--tail',n,*(['invalid']*4)],
+                                        capture_output=True, timeout=1)
+                self.assertEqual(result.returncode, 2)
+
+    def test_adaptive_boundaries(self):
+        import json, subprocess
+        from guardian import HERE
+        from check import frame
+
+        def simulate(steps, cap=10, length=10000, status="ok"):
+            data = bytearray()
+            counters = [0]*7
+            for elapsed in range(0, length+1, 25):
+                if elapsed in steps:
+                    counters[steps[elapsed]] += 1
+                data.extend(frame(100+elapsed, 100+elapsed, counts=counters))
+            proc = subprocess.run([HERE/"stx", "--replay-adaptive", str(cap)],
+                                  input=data, capture_output=True, timeout=3)
+            result = json.loads(proc.stderr)
+            self.assertEqual(result["status"], status)
+            self.assertEqual(proc.returncode, int(status != "ok"))
+            return (result["stop_reason"], (result["last_ns"]-result["first_ns"])//1000000,
+                    result["quiet_ns"]//1000000)
+
+        self.assertEqual(simulate({}), ("quiet",5000,5000))
+        for index in (1,2,3):
+            self.assertEqual(simulate({4975:index}), ("quiet",5000,5000))
+        for index in (0,4,5,6):
+            self.assertEqual(simulate({5000:index}), ("quiet",10000,5000))
+        self.assertEqual(simulate({1400:4,4625:4}), ("quiet",9625,5000))
+        self.assertEqual(simulate({1400:4,4625:4},6), ("cap",6000,1375))
+        self.assertEqual(simulate({5000:4},5), ("cap",5000,0))
+        self.assertEqual(simulate({4900:4,9800:5,10000:6}), ("cap",10000,0))
+        self.assertEqual(simulate({4625:4},length=5000,status="incomplete"),
+                         ("incomplete",5000,375))
+
+    def test_adaptive_options(self):
+        import subprocess, sys
+        from guardian import HERE
+        from observe import record_tail
+        for program in ("observe.py","guardian.py"):
+            for args in ([],["--tail","unused","--tail-seconds","4"]):
+                result = subprocess.run([sys.executable,"-B",HERE/program,"--adaptive-tail",*args],
+                                        capture_output=True, timeout=4)
+                self.assertEqual(result.returncode,2)
+                self.assertIn(b"--tail",result.stderr)
+        for n in (4,61):
+            with self.assertRaises(ValueError):
+                record_tail('unused', [], b'', 'unused', n, adaptive=True)
+            result = subprocess.run([HERE/"stx","--replay-adaptive",str(n)],input=b'',timeout=2)
+            self.assertEqual(result.returncode,2)
+
+    def test_tail_never_overwrites(self):
+        from observe import record_tail
+        from pathlib import Path
+        import tempfile
+        with tempfile.TemporaryDirectory() as tmp:
+            dst = Path(tmp) / 'tail.bin'
+            dst.write_bytes(b'original')
+            self.assertEqual(record_tail('unused', [], b'', dst)['reason'], 'FileExistsError')
+            self.assertEqual(dst.read_bytes(), b'original')
+
+
 if __name__ == "__main__":
     unittest.main()

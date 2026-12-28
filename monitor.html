@@ -1,0 +1,134 @@
+<!doctype html>
+<!-- SPDX-License-Identifier: GPL-2.0-or-later -->
+<html lang="en"><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+<title>Strix Thermal Guardian · Monitor</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#0b141f;color:#eaf3f9;font:15px/1.45 system-ui,sans-serif;font-variant-numeric:tabular-nums}
+main{width:min(1120px,94%);margin:24px auto}header,.row{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap}
+h1,h2,p{margin:0}h1{font-size:clamp(20px,3vw,26px);letter-spacing:-.7px}h2{font-size:16px;font-weight:580}
+small,.muted,footer{font-size:13px;color:#a8bed2}header{margin-bottom:20px}
+#state{background:#18333c;color:#8ce4d0;padding:5px 13px;border-radius:20px;font-size:14px}
+section,article{background:#111f2e;border:1px solid #25394c;border-radius:13px;padding:17px}
+section{margin-top:12px}.cards{display:grid;grid-template-columns:repeat(3,1fr);gap:12px}
+strong{font-size:clamp(22px,3.8vw,33px);font-weight:550;display:block;letter-spacing:-1px}
+article{border-top:3px solid var(--c)}article strong{color:var(--c)}
+#graph{display:block;width:100%;height:265px;touch-action:pan-y;cursor:crosshair}
+input{accent-color:#70dbca;width:100%;margin:12px 0}
+#events{color:#ffd18d;margin-top:8px;max-height:70px;overflow:auto}
+#powers{display:grid;grid-template-columns:repeat(8,1fr);gap:8px;margin-top:14px}
+#powers div{background:#0b1724;padding:8px;border-radius:6px}
+i{display:block;height:5px;background:#74aefa;border-radius:2px;margin-top:6px}
+#counters{display:grid;grid-template-columns:repeat(7,1fr);gap:8px;margin-top:12px}
+#counters b{display:block;font:600 19px system-ui;color:#d4e4f6}
+#details{margin-top:12px;color:#f5ca8d}footer{margin-top:15px}
+button{color:#c1def6;border:1px solid #466480;background:#1a3046;border-radius:6px;padding:6px 12px;cursor:pointer}
+@media(max-width:720px){main{margin:12px auto}.cards{gap:5px}section,article{padding:10px}#powers,#counters{grid-template-columns:repeat(4,1fr)}article strong{font-size:19px}article small{font-size:11px}h2{font-size:14px}#graph{height:225px}#counters small{font-size:11px}}
+</style>
+<main>
+<header><div><h1>Strix Thermal Guardian</h1><p id="mode" class="muted"></p></div><b id="state"></b></header>
+<div id="content" hidden>
+<div class="cards" id="cards"></div>
+<section>
+<div class="row"><h2>Temperature · °C</h2><span id="time"></span><button id="end">Latest sample</button></div>
+<canvas id="graph" aria-label="CPU, GPU and SSD temperature by elapsed time. Use the slider to inspect each sample."></canvas>
+<input type="range" min="0" max="0" value="0" id="cursor" aria-label="Sample">
+<div class="row muted"><span id="stats"></span><span id="quality"></span></div>
+<p id="events"></p>
+</section>
+<section>
+<div class="row"><h2>Counter changes</h2><small>Raw units since the first sample</small></div>
+<div id="counters"></div><p id="details"></p>
+</section>
+<section>
+<div class="row"><h2>Calculated core power · W</h2><small id="scale"></small></div>
+<div id="powers"></div>
+</section>
+</div>
+<footer>Local recording · CPU Tctl, GPU edge and NVMe Composite. Keep the hardware protections enabled.</footer>
+</main>
+<script>
+const data=/*DATA*/null;
+const el=id=>document.getElementById(id);
+function text(id,s){el(id).textContent=s}
+function show(){
+ const rows=data.rows, live=data.state==='Live', n=rows.length;
+ text('mode',data.mode+' · '+(n?n+' samples':'Waiting for samples'));
+ text('state',data.state);
+ if(live){
+   const expire=()=>text('state','Updates stopped');
+   if(Math.abs(Date.now()-data.updated)<5000){
+     setTimeout(()=>location.reload(),900);
+     setTimeout(expire,5000);
+   }else expire();
+ }
+ const reports=data.reports, first=reports[0], tail=reports[1];
+ if(!n){text('mode',data.mode+' · '+(first?first.status:live?'Waiting for samples':'No samples'));return}
+ el('content').hidden=false;
+ const colors=['#61ddca','#ffb56a','#aaafff'],names=['CPU','GPU','SSD'];
+ const codes=['PROCHOT','SPL','FPPT','SPPT','THM_CORE','THM_GFX','THM_SOC'];
+ const peak=names.map((_,j)=>Math.max(...rows.map(r=>r[1+j])));
+ const maxW=Math.max(1,...rows.map(r=>Math.max(...r.slice(11))))/1000;
+ const duration=rows[n-1][0], sec=t=>(t/1000).toFixed(3)+' s';
+ const canvas=el('graph'), slider=el('cursor');
+ const drop=reports.reduce((v,r)=>v+(r.monitor_dropped||0),0);
+ const skip=reports.reduce((v,r)=>v+(r.skipped||0),0);
+ const gap=rows.reduce((v,r,i)=>i?Math.max(v,r[0]-rows[i-1][0]):v,0);
+ text('quality','Longest gap '+gap.toFixed(1)+' ms'+(first&&data.state!=='Replay'?' · Skipped '+skip+' · Display drops '+drop:''));
+ text('scale','Scale 0 – '+maxW.toFixed(3)+' W');
+ text('events',data.events.map(e=>e.action+' '+sec(e.elapsed_ms)).join('  ·  '));
+ const info=[];
+ if(first)info.push('Reader '+first.status);
+ if(tail){
+   info.push('Tail '+(tail.stop_reason||tail.status));
+   if(tail.quiet_ns!=null)info.push('Quiet '+sec(tail.quiet_ns/1e6));
+   if(tail.cap_seconds)info.push('Limit '+tail.cap_seconds+' s');
+   if(tail.status!=='ok')info.push(tail.reason||tail.status);
+ }
+ text('details',info.join('  ·  '));
+ slider.max=n-1; slider.value=n-1;
+ function draw(){
+   const i=+slider.value,r=rows[i];
+   text('time',sec(r[0])+' / '+sec(duration));
+   text('stats','Sample '+(i+1)+' of '+n);
+   el('cards').innerHTML=names.map((name,j)=>'<article style="--c:'+colors[j]+'"><h2>'+name+'</h2><strong>'+r[1+j].toFixed(1)+'°</strong><small>Peak '+peak[j].toFixed(1)+'°</small></article>').join('');
+   el('counters').innerHTML=codes.map((code,j)=>'<div><small>'+code+'</small><b>'+(r[4+j]-rows[0][4+j])+'</b></div>').join('');
+   el('powers').innerHTML=r.slice(11).map((w,j)=>'<div><small>C'+j+'</small><br>'+(w/1000).toFixed(3)+'<i style="width:'+w/(10*maxW)+'%"></i></div>').join('');
+   const w=canvas.clientWidth,h=canvas.clientHeight,ctx=canvas.getContext('2d'),dpr=window.devicePixelRatio||1;
+   canvas.width=w*dpr;canvas.height=h*dpr;ctx.scale(dpr,dpr);
+   const max=Math.max(60,Math.ceil((Math.max(...peak)+2)/10)*10),x=t=>34+(w-49)*t/Math.max(duration,1),y=t=>h-26-(h-50)*t/max;
+   ctx.font='12px system-ui';
+   for(let v=0;v<=max;v+=max>80?20:10){
+     ctx.fillStyle='#98b0c5';ctx.fillText(v,4,y(v)+4);
+     ctx.fillStyle='#25394c';ctx.fillRect(34,y(v),w-49,1);
+   }
+   const ticks=w>500?6:3;
+   ctx.fillStyle='#98b0c5';ctx.textAlign='center';
+   for(let j=0;j<=ticks;j++)ctx.fillText((duration*j/ticks/1000).toFixed(1),x(duration*j/ticks),h-5);
+   let start=null;
+   for(const e of data.events){
+     const u=x(e.elapsed_ms);
+     if(e.action==='pause')start=u;
+     if(e.action==='resume'&&start!==null){ctx.fillStyle='#ffc46b16';ctx.fillRect(start,16,u-start,h-42);start=null}
+     ctx.fillStyle='#ffcb85';ctx.fillRect(u,15,1,h-41);ctx.fillText(e.action,Math.min(w-25,Math.max(30,u)),12);
+   }
+   colors.forEach((c,j)=>{
+     ctx.beginPath();ctx.strokeStyle=c;ctx.lineWidth=2;
+     rows.forEach((a,k)=>{if(!k||a[0]-rows[k-1][0]>150)ctx.moveTo(x(a[0]),y(a[j+1]));else ctx.lineTo(x(a[0]),y(a[j+1]))});
+     ctx.stroke();
+     ctx.beginPath();ctx.fillStyle=c;ctx.arc(x(r[0]),y(r[j+1]),4,0,Math.PI*2);ctx.fill();
+   });
+   ctx.fillStyle='#ffffff88';ctx.fillRect(x(r[0]),19,1,h-45);
+ }
+ canvas.onpointerdown=e=>{
+   const t=(e.offsetX-34)*duration/(canvas.clientWidth-49);
+   slider.value=rows.reduce((k,r,j)=>Math.abs(r[0]-t)<Math.abs(rows[k][0]-t)?j:k,0);
+   draw();
+ };
+ el('end').onclick=()=>{slider.value=n-1;draw()};
+ slider.oninput=draw;window.onresize=draw;draw();
+}
+if(data)show();else text('mode','Generate this page with --monitor DIR.');
+</script>
+</html>

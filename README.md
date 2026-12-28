@@ -15,6 +15,30 @@ make demo
 
 The demo feeds 121 synthetic frames through the C reader. An isolated GPU spike at 250 ms passes. The simulated job pauses at 1,350 ms and resumes at 2,400 ms. Change the trace in `demo()` to try another pattern. Replay never starts a workload.
 
+## Local monitor
+
+After `make test`, try the monitor with the synthetic demo on Linux or macOS.
+
+```sh
+python3 -B guardian.py --demo --monitor demo
+```
+
+Open `demo/index.html` in your browser. Drag the slider back to 1.350 s to see the pause and then forward to 2.400 s to see the job resume. Click the chart or use the arrow keys on the slider to inspect individual samples.
+
+![Synthetic demo showing CPU, GPU and SSD readings, a pause and a restart](monitor.png)
+
+For live readings on a compatible Linux machine, run this as an ordinary user in a private folder with the build. Use a new directory and a fresh filename each time.
+
+```sh
+python3 -B observe.py --fast --seconds 30 --monitor session --tail after.bin --adaptive-tail
+```
+
+Open `session/index.html` while the reader runs. The page refreshes about once a second. When the run's finished you can keep the file and look at individual readings offline. The bars underneath the chart show calculated power for each CPU core in watts. The monitor runs locally without a web server or external scripts. Keep the page and the recordings private.
+
+A thermal trip ends observation with a nonzero exit code. Only a trip creates the optional `after.bin` recording. Guardian waits for five seconds of quiet on the thermal counters, up to **15 seconds from the trip** by default. To inspect that recording later, run `python3 -B monitor.py after.bin --monitor review` and open `review/index.html`.
+
+The supervisor also accepts `--monitor DIR` before the command separator. Its display marks pauses and restarts. A slow display can miss copies of samples. Check **Display drops** for missed copies and **Skipped** for sampling intervals missed by the reader. Use the original reader report to evaluate the run.
+
 ## Checking a trace
 
 Run `python3 -B audit.py --demo` for a JSON report. It lists the time of each temperature peak, gaps above 55 ms, proposed pauses, minimum holds and returns to pause within 55 ms of release. An open pause at the end stays open in the report.
@@ -27,6 +51,8 @@ python3 -B audit.py --early --raw sample.bin
 ```
 
 The audit simulates decisions on recorded samples. It never signals a process. Use fast recordings here because standby sampling deliberately spaces readings further apart. Keep the binary file private.
+
+For two seconds of passive recording after a thermal trip, add `--tail after.bin` to the observer or supervisor before the command separator. For a fixed ten seconds, use `--tail after.bin --tail-seconds 10`. Add `--adaptive-tail` to stop earlier once the thermal counters have stayed flat for five seconds. In adaptive mode the duration sets the upper limit. See [timing and replay](TELEMETRY.md#recording-after-a-thermal-trip).
 
 ## On a compatible Linux machine
 
@@ -58,4 +84,4 @@ To check the decisions against the recorded temperatures, run `python3 -B verify
 
 [Policy and failure modes](POLICY.md) · [Reader and replay format](TELEMETRY.md) · [Contributing](CONTRIBUTING.md) · [Security](SECURITY.md)
 
-Experimental preview 0.1.0-rc2. GPL-2.0-or-later. See [COPYING](COPYING). Developed by Luca De Marini with Nilo (OpenAI Codex). AI assistance included implementation, documentation and tests.
+Experimental preview 0.1.0-rc3. GPL-2.0-or-later. See [COPYING](COPYING). Developed by Luca De Marini with Nilo (OpenAI Codex). AI assistance included implementation, documentation and tests.

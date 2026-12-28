@@ -1,6 +1,10 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 // AMDGPU metrics v3.0. Passive observer and replay. No privileged operations.
 #define _POSIX_C_SOURCE 200809L
+#ifdef __linux__
+#include <sys/socket.h>
+#include <limits.h>
+#endif
 #include <errno.h>
 #include <fcntl.h>
 #include <inttypes.h>
@@ -23,11 +27,13 @@ static uint64_t u64(const unsigned char *p){uint64_t v; memcpy(&v,p,8); return v
 struct totals {
     uint64_t first,prev,updated,stamp,maxgap,delta[N],crossings[N];
     uint32_t raw[N],peak[3],top[P],n,fresh,copies,empty;
-    unsigned hot;
+    unsigned hot,cap,mirror_dropped;
+    uint64_t last_change;
+    const char *reason;
     unsigned char last[BYTES];
 };
 /* A single uninterrupted boot and device per stream. Refuse ambiguous boundaries. */
-static const char *feed(struct totals *s,const unsigned char *frame) {
+static const char *feed(struct totals *s,const unsigned char *frame,int diagnostic) {
     const unsigned char *b=frame+20;
     uint64_t t=u64(frame), stamp=u64(b+104);
     if(u16(b)!=BYTES || b[2]!=3 || b[3])return "abi";
@@ -39,7 +45,7 @@ static const char *feed(struct totals *s,const unsigned char *frame) {
         if(!v || v>=140000)return "sensor";
         if(v>s->peak[i])s->peak[i]=v;
         if(!i)s->hot=v>=60000 ? s->hot+1 : 0;
-        if(v>=(i==0?65000:i==1?55000:50000) || s->hot>=3)return "thermal";
+        if(!diagnostic && (v>=(i==0?65000:i==1?55000:50000) || s->hot>=3))return "thermal";
     }
     if(!s->n)s->first=t;
     s->prev=t;
@@ -57,7 +63,10 @@ static const char *feed(struct totals *s,const unsigned char *frame) {
         if(s->fresh && cur!=s->raw[i]){
             s->delta[i]+=(uint64_t)cur-s->raw[i];
             s->crossings[i]++;
-            if(i==0 || i>=4)return "thermal_counter";
+            if(i==0 || i>=4){
+                if(!diagnostic)return "thermal_counter";
+                s->last_change=t;
+            }
         }
         s->raw[i]=cur;
     }
@@ -77,6 +86,18 @@ static const char *feed(struct totals *s,const unsigned char *frame) {
     memcpy(s->last,b,BYTES);
     return NULL;
 }
+/* Evaluate only after validating the current frame, including at the boundary. */
+static int complete(struct totals *s){
+    if(!s->last_change)s->last_change=s->first;
+    if(s->prev-s->last_change>=5*NS)s->reason="quiet";
+    else if(s->prev-s->first>=s->cap*NS)s->reason="cap";
+    return s->reason!=NULL;
+}
+static unsigned duration(const char *arg,unsigned min){
+    if(!*arg || arg[strspn(arg,"0123456789")])return 0;
+    long n=strtol(arg,NULL,10);
+    return n>=min && n<=60 ? (unsigned)n : 0;
+}
 static void finish(const struct totals *s,uint64_t cpu,uint32_t late,const char *error){
     fprintf(stderr,"{\"status\":\"%s\",\"samples\":%u,\"fresh\":%u,\"copies\":%u,"
         "\"first_ns\":%"PRIu64",\"last_ns\":%"PRIu64",\"gap_ns\":%"PRIu64","
@@ -88,7 +109,12 @@ static void finish(const struct totals *s,uint64_t cpu,uint32_t late,const char 
     for(unsigned i=0;i<N;i++)fprintf(stderr,"%s\"%s\":%"PRIu64,i?",":"",names[i],s->delta[i]);
     fprintf(stderr,"},\"intervals\":{");
     for(unsigned i=0;i<N;i++)fprintf(stderr,"%s\"%s\":%"PRIu64,i?",":"",names[i],s->crossings[i]);
-    fprintf(stderr,"}}\n");
+    fprintf(stderr,"}");
+    if(s->mirror_dropped)fprintf(stderr,",\"monitor_dropped\":%u",s->mirror_dropped);
+    if(s->cap)fprintf(stderr,",\"cap_seconds\":%u,\"stop_reason\":\"%s\",\"quiet_ns\":%"PRIu64,
+        s->cap,error || !s->reason?"incomplete":s->reason,
+        s->prev-(s->last_change?s->last_change:s->first));
+    fprintf(stderr,"}\n");
 }
 static uint64_t now(clockid_t id){
     struct timespec ts;
@@ -115,7 +141,7 @@ static int readtemp(int fd,unsigned char *p){
     memcpy(p,&v,4);
     return 0;
 }
-static const char *watch(char **paths,struct totals *s,uint32_t *skips,int standby,int guard){
+static const char *watch(char **paths,struct totals *s,uint32_t *skips,int standby,int guard,unsigned char *trigger,int tail,int mirror){
     int fd[4];
     struct sigaction action={0};
     action.sa_handler=stop;
@@ -131,16 +157,44 @@ static const char *watch(char **paths,struct totals *s,uint32_t *skips,int stand
     }
     uint64_t until_fast=0;
     uint64_t next=now(CLOCK_MONOTONIC),end=next+90*NS;
+    if(tail){
+        unsigned char seed[FRAME];
+        if(fread(seed,1,FRAME,stdin)!=FRAME)return "short";
+        const char *invalid=feed(s,seed,1);
+        if(invalid)return invalid;
+        if(s->first>next || next-s->first>=NS/2)return "late_start";
+        if(fwrite(seed,1,FRAME,stdout)!=FRAME)return "storage";
+        end=s->first+tail*NS;
+        next=s->first;
+    }
     while(!done){
+        if(tail){
+            next+=NS/40;
+            uint64_t current=now(CLOCK_MONOTONIC);
+            while(next<end && next+NS/40<=current){(*skips)++;next+=NS/40;}
+            struct timespec due={(time_t)(next/NS),(long)(next%NS)};
+            if(clock_nanosleep(CLOCK_MONOTONIC,TIMER_ABSTIME,&due,NULL))return "sleep";
+        }
         unsigned char frame[FRAME+1];
         uint64_t t=now(CLOCK_MONOTONIC);
-        if(t>=end)return "deadline";
+        if(!tail && t>=end)return "deadline";
         memcpy(frame,&t,8);
         if(pread(fd[0],frame+20,BYTES+1,0)!=BYTES)return "short";
         for(unsigned i=0;i<3;i++)if(readtemp(fd[i+1],frame+8+4*i))return "sensor_io";
         if(!guard && fwrite(frame,1,FRAME,stdout)!=FRAME)return "storage";
-        const char *bad=feed(s,frame);
-        if(bad)return bad;
+        const char *bad=feed(s,frame,tail);
+        /* A missing or slow display can lose copies, never hold up a decision. */
+        if(mirror>=0 && (!bad || !strcmp(bad,"thermal") || !strcmp(bad,"thermal_counter")) &&
+           send(mirror,frame,FRAME,MSG_NOSIGNAL|MSG_DONTWAIT)!=FRAME)s->mirror_dropped++;
+        if(bad){
+            if(trigger && (!strcmp(bad,"thermal") || !strcmp(bad,"thermal_counter")))
+                memcpy(trigger,frame,FRAME);
+            return bad;
+        }
+        if(tail){
+            if(s->cap ? complete(s) : t>=end)break;
+            continue;
+        }
         if(guard && (fwrite(frame,1,FRAME,stdout)!=FRAME || fflush(stdout)))return "storage";
         if(active(frame) || requested){
             until_fast=t+2*NS;
@@ -164,6 +218,7 @@ static const char *watch(char **paths,struct totals *s,uint32_t *skips,int stand
         }
         else if(rc && !(done && rc==EINTR))return "sleep";
     }
+    if(tail && (s->cap ? !s->reason : s->prev<end))return "interrupted";
     for(unsigned i=0;i<4;i++)close(fd[i]);
     if(fflush(stdout))return "storage";
     return NULL;
@@ -171,25 +226,55 @@ static const char *watch(char **paths,struct totals *s,uint32_t *skips,int stand
 #endif
 int main(int argc,char **argv){
     struct totals s={0};
+#ifdef __linux__
+    int mirror=-1;
+    if(argc>=3 && !strcmp(argv[1],"--mirror-fd")){
+        if(!*argv[2] || argv[2][strspn(argv[2],"0123456789")])return 2;
+        long fd=strtol(argv[2],NULL,10);
+        if(fd<3 || fd>INT_MAX)return 2;
+        mirror=(int)fd;
+        argc-=2;
+        argv+=2;
+    }
+#endif
     uint64_t start=now(CLOCK_PROCESS_CPUTIME_ID);
     uint32_t skips=0;
     const char *error=NULL;
-    if(argc==2 && !strcmp(argv[1],"--replay")){
+    unsigned char trigger[FRAME]={0};
+    int adaptive_replay=argc==3 && !strcmp(argv[1],"--replay-adaptive");
+    if(adaptive_replay && !(s.cap=duration(argv[2],5)))return 2;
+    if(adaptive_replay || (argc==2 && (!strcmp(argv[1],"--replay") || !strcmp(argv[1],"--replay-tail")))){
         unsigned char record[FRAME];
         for(;;){
             size_t n=fread(record,1,FRAME,stdin);
             if(!n && feof(stdin) && !ferror(stdin))break;
             if(n!=FRAME){error="short";break;}
-            error=feed(&s,record);
-            if(error)break;
+            error=feed(&s,record,adaptive_replay || !strcmp(argv[1],"--replay-tail"));
+            if(error || (adaptive_replay && complete(&s)))break;
         }
     }
 #ifdef __linux__
-    else if(argc==6 && (!strcmp(argv[1],"--watch") || !strcmp(argv[1],"--standby") || !strcmp(argv[1],"--guard")))
-        error=watch(argv+2,&s,&skips,!strcmp(argv[1],"--standby"),!strcmp(argv[1],"--guard"));
+    else if(argc==6 || argc==7){
+        const char *mode=argv[1];
+        int capture=!strcmp(mode,"--guard-capture") || !strcmp(mode,"--watch-capture") || !strcmp(mode,"--standby-capture");
+        int guard=!strcmp(mode,"--guard-capture") || !strcmp(mode,"--guard");
+        int standby=!strcmp(mode,"--standby-capture") || !strcmp(mode,"--standby");
+        int adaptive=!strcmp(mode,"--adaptive-tail");
+        int tail=adaptive ? 15 : !strcmp(mode,"--tail") ? 2 : 0;
+        if(argc==7 && (!tail || !(tail=(int)duration(argv[2],adaptive?5:1))))return 2;
+        if(adaptive)s.cap=(unsigned)tail;
+        if(!capture && !guard && !standby && !tail && strcmp(mode,"--watch"))return 2;
+        error=watch(argv+argc-4,&s,&skips,standby,guard,capture?trigger:NULL,tail,mirror);
+    }
 #endif
     else return 2;
     if(!error && s.fresh<2)error="insufficient";
+    if(!error && adaptive_replay && !s.reason)error="incomplete";
+    if(u64(trigger)){
+        char hex[FRAME*2+1];
+        for(unsigned i=0;i<FRAME;i++)snprintf(hex+2*i,3,"%02x",(unsigned)trigger[i]);
+        fprintf(stderr,"%s\n",hex);
+    }
     finish(&s,now(CLOCK_PROCESS_CPUTIME_ID)-start,skips,error);
     return error?1:0;
 }
