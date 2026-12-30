@@ -33,7 +33,7 @@ def check(root):
 _Static_assert(sizeof(struct gpu_metrics_v3_0)==264, "ABI");
 CHECK(temperature_gfx,4); CHECK(temperature_soc,6); CHECK(temperature_core,8);
 CHECK(average_core_c0_activity,62); CHECK(system_clock_counter,104);
-CHECK(average_apu_power,120); CHECK(average_all_core_power,132);
+CHECK(average_apu_power,120); CHECK(average_gfx_power,124); CHECK(average_all_core_power,132);
 CHECK(average_core_power,136); CHECK(current_coreclk,190);
 CHECK(throttle_residency_prochot,228);
 CHECK(throttle_residency_spl,232);

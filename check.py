@@ -20,6 +20,8 @@ def frame(t=100,stamp=100,ver=3,w=1,temp=(30000,31000,29000),counts=(1,2,3,4,5,6
     struct.pack_into('<7I',b,228,*counts)
     return struct.pack('<QIII',t*1000000,*temp)+b
 def check(exe):
+    from test_frame import run
+    run(exe)
     a=frame()
     copy=frame(105)
     b=frame(125,125,counts=(1,4,130,6,5,6,7))
