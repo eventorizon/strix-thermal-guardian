@@ -84,4 +84,4 @@ To check the decisions against the recorded temperatures, run `python3 -B verify
 
 [Policy and failure modes](POLICY.md) · [Reader and replay format](TELEMETRY.md) · [Contributing](CONTRIBUTING.md) · [Security](SECURITY.md)
 
-Experimental preview 0.1.0-rc3. GPL-2.0-or-later. See [COPYING](COPYING). Developed by Luca De Marini with Nilo (OpenAI Codex). AI assistance included implementation, documentation and tests.
+Experimental preview 0.1.0-rc4. GPL-2.0-or-later. See [COPYING](COPYING). Developed by Luca De Marini with Nilo (OpenAI Codex). AI assistance included implementation, documentation and tests.
